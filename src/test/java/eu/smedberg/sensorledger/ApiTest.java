@@ -8,7 +8,6 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HexFormat;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -21,15 +20,19 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.json.JsonMapper;
 
-import static eu.smedberg.sensorledger.ReadingTest.encode;
-import static org.junit.jupiter.api.Assertions.*;
+import static eu.smedberg.sensorledger.TestFrames.encode;
+import static eu.smedberg.sensorledger.TestFrames.sample;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "spring.datasource.url=jdbc:h2:mem:integration")
 class ApiTest {
     private static final String WRITER = randomKey();
     private static final String READER = randomKey();
+    private static final JsonMapper JSON = new JsonMapper();
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
 
     @LocalServerPort
@@ -52,7 +55,7 @@ class ApiTest {
 
     @Test
     void separatesReadersAndWriters() throws Exception {
-        byte[] frame = encode(11, 2, 3120);
+        byte[] frame = encode(sample(11, 2, 3120));
         assertEquals(401, get("11/latest", null).statusCode());
         assertEquals(401, get("11/latest", randomKey()).statusCode());
         assertEquals(403, get("11/latest", WRITER).statusCode());
@@ -70,22 +73,51 @@ class ApiTest {
 
     @Test
     void lostAcknowledgementCanBeRetriedWithoutOverwritingHistory() throws Exception {
-        byte[] sample = HexFormat.of().parseHex(ReadingTest.VECTOR);
-        assertEquals(201, put("42/7", sample, WRITER));
-        assertEquals(204, put("42/7", sample, WRITER));
-        assertEquals(409, put("42/7", encode(42, 7, 1), WRITER));
-        var stored = get("42/7", READER);
-        assertEquals(200, stored.statusCode());
-        assertTrue(stored.body().contains("\"vibrationUmPerS\":3120"));
-        assertTrue(stored.body().contains("\"temperatureCentiC\":-1250"));
+        byte[] original = TestFrames.reference();
+        assertEquals(201, put("42/7", original, WRITER));
+        assertEquals(204, put("42/7", original, WRITER));
+        var changed = new Reading(42, 7, 1_797_854_400_000L, -1100, 3120);
+        assertEquals(409, put("42/7", encode(changed), WRITER));
+        assertEquals(sample(42, 7, 3120), read("42/7"));
     }
 
     @Test
     void lateReadingCannotRollBackLatest() throws Exception {
-        assertEquals(201, put("9/20", encode(9, 20, 200), WRITER));
-        assertEquals(201, put("9/19", encode(9, 19, 190), WRITER));
-        assertTrue(get("9/latest", READER).body().contains("\"sequence\":20"));
-        assertEquals(200, get("9/19", READER).statusCode());
+        var current = sample(9, 20, 200);
+        // The older sample arrives last and its sensor clock is ahead.
+        var late = new Reading(9, 19, current.observedAtMs() + 1000, -1200, 190);
+        assertEquals(201, put("9/20", encode(current), WRITER));
+        assertEquals(201, put("9/19", encode(late), WRITER));
+        assertEquals(current, read("9/latest"));
+        assertEquals(late, read("9/19"));
+    }
+
+    @Test
+    void twoAssetsCanUseTheSameSequence() throws Exception {
+        var first = sample(17, 0, 0);
+        var second = sample(18, 0, 65535);
+        assertEquals(201, put("17/0", encode(first), WRITER));
+        assertEquals(201, put("18/0", encode(second), WRITER));
+        assertEquals(first, read("17/latest"));
+        assertEquals(second, read("18/latest"));
+    }
+
+    @Test
+    void distinguishesInvalidKeysFromMissingReadings() throws Exception {
+        assertEquals(400, get("0/latest", READER).statusCode());
+        assertEquals(400, get("4294967296/1", READER).statusCode());
+        assertEquals(400, get("1/-1", READER).statusCode());
+        assertEquals(400, put("1/4294967296", encode(sample(1, 0, 1)), WRITER));
+        assertEquals(404, get("1/0", READER).statusCode());
+    }
+
+    @Test
+    void unsignedMaximumSurvivesAFullRoundTrip() throws Exception {
+        var largest = sample(0xffff_ffffL, 0xffff_ffffL, 65535);
+        String path = "4294967295/4294967295";
+        assertEquals(201, put(path, encode(largest), WRITER));
+        assertEquals(largest, read(path));
+        assertEquals(largest, read("4294967295/latest"));
     }
 
     @Test
@@ -96,7 +128,7 @@ class ApiTest {
             for (int i = 0; i < 16; i++) {
                 results.add(workers.submit(() -> {
                     gate.await();
-                    return put("21/1", encode(21, 1, 3), WRITER);
+                    return put("21/1", encode(sample(21, 1, 3)), WRITER);
                 }));
             }
             gate.countDown();
@@ -113,7 +145,7 @@ class ApiTest {
     void malformedOrMisdirectedInputNeverCreatesARow() throws Exception {
         assertEquals(400, put("13/2", new byte[27], WRITER));
         assertEquals(400, put("13/2", new byte[28], WRITER));
-        assertEquals(422, put("13/2", encode(13, 3, 0), WRITER));
+        assertEquals(422, put("13/2", encode(sample(13, 3, 0)), WRITER));
         var chunked = request("13/2", WRITER).header("Content-Type", "application/octet-stream")
                 .PUT(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(new byte[512])));
         assertEquals(413, send(chunked).statusCode());
@@ -121,6 +153,12 @@ class ApiTest {
                 .PUT(HttpRequest.BodyPublishers.ofString("sample"));
         assertEquals(415, send(wrongType).statusCode());
         assertEquals(404, get("13/latest", READER).statusCode());
+    }
+
+    private Reading read(String path) throws Exception {
+        var response = get(path, READER);
+        assertEquals(200, response.statusCode());
+        return JSON.readValue(response.body(), Reading.class);
     }
 
     private HttpRequest.Builder request(String path, String token) {

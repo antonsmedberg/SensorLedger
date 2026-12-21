@@ -19,8 +19,7 @@ class ReadingStore {
     }
 
     Outcome append(Reading reading) {
-        // One auto-committed insert. The database arbitrates simultaneous retries.
-        // Never replace a measurement when a producer reuses a sequence number.
+        // Insert first so simultaneous requests compete on the database key.
         try {
             db.sql("""
                     INSERT INTO readings (asset_id, seq_no, observed_ms, temp_centi_c, vibration_um_s)
@@ -37,13 +36,24 @@ class ReadingStore {
     }
 
     Optional<Reading> find(long asset, long sequence) {
-        return db.sql("SELECT * FROM readings WHERE asset_id = ? AND seq_no = ?")
-            .params(asset, sequence).query(ReadingStore::map).optional();
+        return db.sql("""
+                SELECT asset_id, seq_no, observed_ms, temp_centi_c, vibration_um_s
+                FROM readings WHERE asset_id = ? AND seq_no = ?
+                """)
+            .params(asset, sequence)
+            .query(ReadingStore::map)
+            .optional();
     }
 
     Optional<Reading> latest(long asset) {
-        return db.sql("SELECT * FROM readings WHERE asset_id = ? ORDER BY seq_no DESC FETCH FIRST ROW ONLY")
-            .param(asset).query(ReadingStore::map).optional();
+        return db.sql("""
+                SELECT asset_id, seq_no, observed_ms, temp_centi_c, vibration_um_s
+                FROM readings WHERE asset_id = ?
+                ORDER BY seq_no DESC FETCH FIRST ROW ONLY
+                """)
+            .param(asset)
+            .query(ReadingStore::map)
+            .optional();
     }
 
     private static Reading map(ResultSet row, int index) throws SQLException {
