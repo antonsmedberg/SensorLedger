@@ -1,0 +1,3 @@
+* text=auto
+mvnw text eol=lf linguist-vendored
+mvnw.cmd text eol=crlf linguist-vendored

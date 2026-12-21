@@ -1,0 +1,11 @@
+target/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+.env
+*.log
+.kotlin/
+data/
+*.mv.db
+*.trace.db

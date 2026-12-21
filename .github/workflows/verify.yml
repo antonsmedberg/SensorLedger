@@ -1,0 +1,63 @@
+name: Verify
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['25', '27']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - run: ./mvnw --batch-mode --no-transfer-progress clean verify
+
+  deliver:
+    name: Verify packaged application and deliver candidate
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: ./mvnw --batch-mode --no-transfer-progress clean verify
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: antonsmedberg/MineRelay
+          ref: e172b995f7f332451820b63e88c15f761eb6eac3
+          path: gateway
+          persist-credentials: false
+      - name: Build the reference gateway and C sensor
+        working-directory: gateway
+        run: |
+          ./mvnw --batch-mode --no-transfer-progress clean verify
+          ./scripts/check-node.sh
+      - name: Exercise offline delivery, restart and replay
+        run: ./scripts/run-pair.sh gateway
+      - name: Checksum the tested application
+        working-directory: target
+        run: sha256sum sensor-ledger-1.0.0.jar > sensor-ledger-1.0.0.jar.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: sensor-ledger-1.0.0-${{ github.sha }}
+          path: |
+            target/sensor-ledger-1.0.0.jar
+            target/sensor-ledger-1.0.0.jar.sha256
+          if-no-files-found: error
+          retention-days: 14
