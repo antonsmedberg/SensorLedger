@@ -5,41 +5,34 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        java: ['25', '27']
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: ${{ matrix.java }}
-      - run: ./mvnw --batch-mode --no-transfer-progress clean verify
+          java-version: '27'
+      - name: Test on Java 27
+        run: |
+          ./mvnw --batch-mode --no-transfer-progress clean verify
 
-  deliver:
-    name: Verify packaged application and deliver candidate
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '25'
-      - run: ./mvnw --batch-mode --no-transfer-progress clean verify
+      - name: Test and package on Java 25
+        run: |
+          ./mvnw --batch-mode --no-transfer-progress clean verify
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: antonsmedberg/MineRelay
-          ref: e172b995f7f332451820b63e88c15f761eb6eac3
+          ref: ae10efa5363dbf00a878c2c13ea5d25e49705d6e
           path: gateway
           persist-credentials: false
       - name: Build the reference gateway and C sensor
@@ -49,6 +42,7 @@ jobs:
           ./scripts/check-node.sh
       - name: Exercise offline delivery, restart and replay
         run: ./scripts/run-pair.sh gateway
+
       - name: Checksum the tested application
         working-directory: target
         run: sha256sum sensor-ledger-1.0.0.jar > sensor-ledger-1.0.0.jar.sha256
