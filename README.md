@@ -8,11 +8,13 @@ If the connection drops just after the database saves a reading, the gateway mis
 
 For conveyor 42, sample 7, all three requests go to `PUT /v1/readings/42/7`.
 
-| Request | Response | Stored temperature |
-| --- | --- | --- |
-| First reading, −12.50 °C | 201 Created | −12.50 °C |
-| Same reading again | 204 No Content | −12.50 °C |
-| Changed to −11.00 °C | 409 Conflict | −12.50 °C |
+| Request | Response |
+| --- | --- |
+| First reading at −12.50 °C | 201 Created |
+| Same reading again | 204 No Content |
+| Changed to −11.00 °C | 409 Conflict |
+
+After all three requests, the database still holds one row at **−12.50 °C**.
 
 I use the asset ID and sample number as the [primary key](src/main/resources/schema.sql). Two requests can arrive at the same time, so I let the database decide which insert succeeds. [ReadingStore](src/main/java/eu/smedberg/sensorledger/ReadingStore.java) compares the other request with the saved row.
 
